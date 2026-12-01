@@ -61,10 +61,23 @@ class BM25:
 
         score(D, Q) = sum over q in Q of  idf(q) * tf(q,D) * (k1 + 1)
                                          / (tf(q,D) + k1 * (1 - b + b * |D| / avgdl))
-        Tokens missing from the vocabulary contribute 0.
+        Each distinct query token contributes once. Tokens outside the vocabulary contribute 0.
         """
-        # Part 2 — TODO: implement the BM25 formula above
-        raise NotImplementedError("TODO(Part 2): implement the BM25 formula above")
+        if not self.avgdl:
+            return [0.0] * len(self.tf)
+
+        query_terms = dict.fromkeys(query)
+        k1, b = self.k1, self.b
+        scores = []
+        for frequencies, length in zip(self.tf, self.len):
+            length_penalty = k1 * (1 - b + b * length / self.avgdl)
+            score = 0.0
+            for token in query_terms:
+                frequency = frequencies[token]
+                if frequency:
+                    score += self.idf[token] * frequency * (k1 + 1) / (frequency + length_penalty)
+            scores.append(score)
+        return scores
 
     def top(self, query: list[str], k: int) -> list[tuple[int, float]]:
         s = self.scores(query)
@@ -76,9 +89,13 @@ def rrf(rankings: list[list[int]], k: int = 60) -> list[tuple[int, float]]:
     """Reciprocal Rank Fusion of several ranked id lists (best first).
 
     Returns [(id, fused_score)] sorted by score, highest first. Rank starts at 1.
+    Equal scores retain the order in which the IDs first appeared.
     """
-    # Part 2 — TODO: sum 1/(k+rank) over the lists
-    raise NotImplementedError("TODO(Part 2): sum 1/(k+rank) over the lists")
+    fused: dict[int, float] = {}
+    for ranking in rankings:
+        for rank, doc_id in enumerate(ranking, start=1):
+            fused[doc_id] = fused.get(doc_id, 0.0) + 1 / (k + rank)
+    return sorted(fused.items(), key=lambda item: item[1], reverse=True)
 
 
 # ------------------------------------------------------------------ embeddings (optional)
