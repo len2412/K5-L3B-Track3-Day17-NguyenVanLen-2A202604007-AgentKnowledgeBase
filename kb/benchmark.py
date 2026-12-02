@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections import defaultdict
 
@@ -43,8 +44,10 @@ def load_questions() -> list[dict]:
 def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
-    # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
+    gold_pages = set(gold)
+    if not gold_pages:
+        return None
+    return len(gold_pages.intersection(pages)) / len(gold_pages)
 
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
@@ -64,8 +67,32 @@ def judge(q: dict, answer: str) -> dict:
     """LLM-as-judge on the strong tier. Returns {"score": float in {0, 0.5, 1}, "reason": str}.
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
-    # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
+    if q["type"] == "unanswerable" and ABSTAIN in answer.casefold():
+        return {"score": 1.0, "reason": "Correctly abstained."}
+
+    prompt = json.dumps({
+        "question": q["question"],
+        "question_type": q["type"],
+        "reference_answer": q["expected"],
+        "candidate_answer": answer,
+    }, ensure_ascii=False)
+    reply = llm.chat(prompt, system=JUDGE_SYSTEM, tier="strong", max_tokens=250)
+    verdict = llm.parse_json(reply)
+    if not isinstance(verdict, dict):
+        return {"score": 0.0, "reason": "Invalid judge response."}
+
+    raw_score = verdict.get("score")
+    try:
+        score = float(raw_score) if not isinstance(raw_score, bool) else math.nan
+    except (TypeError, ValueError, OverflowError):
+        score = math.nan
+    if not math.isfinite(score):
+        return {"score": 0.0, "reason": "Invalid judge score."}
+
+    bounded = max(0.0, min(1.0, score))
+    score = min((0.0, 0.5, 1.0), key=lambda allowed: abs(allowed - bounded))
+    reason = verdict.get("reason")
+    return {"score": score, "reason": reason.strip() if isinstance(reason, str) else ""}
 
 
 # --------------------------------------------------------------------------- run
@@ -103,10 +130,11 @@ def run(systems: list[str], ids: list[str] | None = None) -> None:
     questions = [q for q in load_questions() if not ids or q["id"] in ids]
     done = set()
     if RESULTS.exists():
-        done = {(r["system"], r["id"]) for r in map(json.loads, RESULTS.read_text().splitlines())}
+        done = {(r["system"], r["id"])
+                for r in map(json.loads, RESULTS.read_text(encoding="utf-8").splitlines())}
     jobs = [(s, q) for s in systems for q in questions if (s, q["id"]) not in done]
     print(f"{len(jobs)} runs to do ({len(done)} already in {RESULTS.name}), {config.WORKERS} workers")
-    with RESULTS.open("a") as f:
+    with RESULTS.open("a", encoding="utf-8") as f:
         for i, row in enumerate(llm.imap(lambda job: run_one(job[0], table[job[0]], job[1]), jobs), 1):
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
@@ -148,7 +176,7 @@ def _price_line(rows) -> str:
 def report() -> str:
     if not RESULTS.exists():
         raise SystemExit("no results yet: run `python -m kb.benchmark` first")
-    rows = [json.loads(line) for line in RESULTS.read_text().splitlines()]
+    rows = [json.loads(line) for line in RESULTS.read_text(encoding="utf-8").splitlines()]
     latest = {(r["system"], r["id"]): r for r in rows}          # last run wins
     by_sys = defaultdict(list)
     for r in latest.values():
@@ -189,7 +217,7 @@ def report() -> str:
               "indexing cost is priced when the index is built. "
               "Latency = max(wall time, recorded LLM time): cache hits replay the original call latency."]
     text = "\n".join(lines) + "\n"
-    REPORT.write_text(text)
+    REPORT.write_text(text, encoding="utf-8")
     return text
 
 
